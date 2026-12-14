@@ -20,3 +20,12 @@ jobs:
           uv sync --frozen --extra test
       - name: Rebuild published snapshot and verify
         run: uv run python -m civicledger.reproduce --test
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Test synthetic selections and keyboard recovery
+        run: |
+          node --test --test-concurrency=1 tests/selection.test.cjs
+          npm install --prefix "$RUNNER_TEMP/browser" --no-save --ignore-scripts playwright-core@1.65.0 axe-core@4.12.1
+          NODE_PATH="$RUNNER_TEMP/browser/node_modules" node tests/selection.browser.cjs

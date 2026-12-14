@@ -33,7 +33,7 @@
     const meta = raw.meta;
     if(!meta||!Array.isArray(raw.transactions)||!Array.isArray(raw.awards)) throw Error('Incomplete warehouse projection');
     const seen=new Set();
-    for(const r of raw.transactions) { if(typeof r.transaction_id!=='string'||!r.transaction_id||seen.has(r.transaction_id)||typeof r.award_id!=='string'||!r.award_id||typeof r.recipient_id!=='string'||!r.recipient_id||!Number.isInteger(r.fiscal_year)||typeof r.obligation!=='number'||!Number.isFinite(r.obligation)||!Number.isSafeInteger(Math.round(r.obligation*100))) throw Error('Invalid warehouse transaction'); seen.add(r.transaction_id); }
+    for(const r of raw.transactions) { if(typeof r.transaction_id!=='string'||!r.transaction_id||seen.has(r.transaction_id)||typeof r.award_id!=='string'||!r.award_id||typeof r.recipient_id!=='string'||!r.recipient_id||!Number.isInteger(r.fiscal_year)||typeof r.obligation!=='number'||!Number.isFinite(r.obligation)||!Number.isSafeInteger(Math.round(r.obligation*100))||Math.abs(r.obligation*100-Math.round(r.obligation*100))>1e-6) throw Error('Invalid warehouse transaction'); seen.add(r.transaction_id); }
     let tx = raw.transactions;
     tx = tx.map((r,i) => ({...r,transaction_id:get(r,['transaction_id','id','transaction_unique_id'],`row-${i}`),award_id:String(get(r,['award_id','generated_unique_award_id','award_unique_id','generated_internal_id'],'')),recipient_id:String(get(r,['recipient_id','recipient_uei','uei','recipient_unique_id'],get(r,['recipient_name','name'],`unresolved-${i}`))),recipient_name:get(r,['recipient_name','recipient','name'],'Unreported recipient'),action_date:get(r,['action_date','date','Action Date'],null),fiscal_year:num(get(r,['fiscal_year','fy'],0)),obligation:num(get(r,['obligation','federal_action_obligation','transaction_amount','federal_action_obligated'],0)),competition:get(r,['competition','extent_competed','extent_competed_code'],null),offers_received:get(r,['offers_received','number_of_offers_received'],null),naics:get(r,['naics','naics_code'],'Unreported'),description:get(r,['description','award_description'],'No description reported'),source_url:safeUrl(get(r,['source_url','url'],`https://www.usaspending.gov/award/${encodeURIComponent(get(r,['award_id','generated_unique_award_id'],''))}`))}));
     const grouped = groupBy(tx,'award_id');
@@ -43,14 +43,56 @@
     const years=[...new Set(tx.map(r=>r.fiscal_year).filter(Boolean))].sort((a,b)=>a-b);
     return {...raw,meta,transactions:tx,awards,years,annual:raw.annual||raw.annual_summary||[]};
   }
-  function selectedTx() { return state.data.transactions.filter(r=>state.year==='all'||String(r.fiscal_year)===state.year); }
-  function selectedAwards() {
-    const rows=selectedTx(); const grouped=groupBy(rows,'award_id'); const byId=new Map(state.data.awards.map(r=>[r.award_id,r]));
-    return Object.entries(grouped).map(([id,tx])=>({...byId.get(id),award_id:id,recipient_id:tx.at(-1).recipient_id,recipient_name:tx.at(-1).recipient_name,recipient_ids:[...new Set(tx.map(t=>t.recipient_id))],recipient_names:[...new Set(tx.map(t=>t.recipient_name))],description:byId.get(id)?.description||tx.at(-1).description,source_url:byId.get(id)?.source_url||tx.at(-1).source_url,net_obligations:moneySum(tx,'obligation'),positive_obligations:moneySum(tx,r=>Math.max(0,r.obligation)),transaction_count:tx.length,first_action:tx.map(r=>r.action_date).sort()[0],last_action:tx.map(r=>r.action_date).sort().at(-1)})).sort((a,b)=>b.positive_obligations-a.positive_obligations);
+  function selectedTx(year=state.year) {
+    return state.data.transactions.filter(r=>year==='all'||String(r.fiscal_year)===year);
   }
-  function awardsForRecipient(id) {
-    const tx=selectedTx().filter(t=>t.recipient_id===id),ids=new Set(tx.map(t=>t.award_id));
-    return selectedAwards().filter(a=>ids.has(a.award_id)).map(a=>({...a,full_award_net_obligations:a.net_obligations,attributed_net_obligations:moneySum(tx.filter(t=>t.award_id===a.award_id),'obligation'),attributed_transaction_count:tx.filter(t=>t.award_id===a.award_id).length,attributed_last_action:tx.filter(t=>t.award_id===a.award_id).map(t=>t.action_date).sort().at(-1)}));
+  function revisionTime(value) {
+    // The warehouse exports microseconds. Let Date handle offsets, but
+    // compare the fraction separately so distinct instants stay distinct.
+    const fraction=value?.match(/\.(\d+)/);
+    const whole=Date.parse(fraction?value.replace(fraction[0],''):value);
+    return {whole, micros:fraction?Number(fraction[1].padEnd(6,'0').slice(0,6)):0};
+  }
+  function ordered(a,b) {
+    if(a.action_date!==b.action_date)return a.action_date<b.action_date?-1:1;
+    const left=revisionTime(a.source_last_modified),right=revisionTime(b.source_last_modified);
+    const revision=left.whole-right.whole||left.micros-right.micros;
+    if(revision)return revision;
+    return a.transaction_id===b.transaction_id?0:a.transaction_id<b.transaction_id?-1:1;
+  }
+  // The source projections are fixed for a page lifetime. Index one fiscal
+  // window only, and keep this search text out of exported source rows.
+  let cohort=null;
+  function awardIndex(year) {
+    if(cohort?.year===year)return cohort;
+    const groups=groupBy(selectedTx(year),'award_id');
+    const metadata=new Map(state.data.awards.map(a=>[a.award_id,a]));
+    const searchable=new Map();
+    const awards=Object.entries(groups).map(([id,rows])=>{
+      rows.sort(ordered);
+      const latest=rows.at(-1), prior=metadata.get(id);
+      const award={...prior,award_id:id,recipient_id:latest.recipient_id,recipient_name:latest.recipient_name,
+        recipient_ids:[...new Set(rows.map(r=>r.recipient_id))],recipient_names:[...new Set(rows.map(r=>r.recipient_name))],
+        description:latest.description||prior?.description,source_url:latest.source_url||prior?.source_url,
+        net_obligations:moneySum(rows,'obligation'),positive_obligations:moneySum(rows,r=>Math.max(0,r.obligation)),
+        transaction_count:rows.length,first_action:rows[0].action_date,last_action:latest.action_date};
+      searchable.set(id,[id,award.piid,award.description,...rows.flatMap(t=>[
+        t.recipient_name,t.recipient_id,t.description,t.modification_number,t.transaction_id,
+      ])].join('\n').toLowerCase());
+      return award;
+    }).sort((a,b)=>b.positive_obligations-a.positive_obligations);
+    cohort={year,awards,groups,searchable};
+    return cohort;
+  }
+  function selectedAwards(year=state.year) { return awardIndex(year).awards.slice(); }
+  function awardsForRecipient(id,year=state.year) {
+    const {awards,groups}=awardIndex(year);
+    return awards.filter(a=>a.recipient_ids.includes(id)).map(a=>{
+      const rows=groups[a.award_id].filter(r=>r.recipient_id===id);
+      return {...a,full_award_net_obligations:a.net_obligations,
+        attributed_net_obligations:moneySum(rows,'obligation'),attributed_transaction_count:rows.length,
+        attributed_last_action:rows.at(-1).action_date};
+    });
   }
   function recipientRows(rows=selectedTx()) { return Object.entries(groupBy(rows,'recipient_id')).map(([id,tx])=>({recipient_id:id,recipient_name:tx.at(-1).recipient_name,net_obligations:moneySum(tx,'obligation'),positive_obligations:moneySum(tx,r=>Math.max(0,r.obligation)),concentration_weight:Math.max(moneySum(tx,'obligation'),0),awards:new Set(tx.map(r=>r.award_id)).size,transactions:tx.length})).sort((a,b)=>b.concentration_weight-a.concentration_weight); }
   function stats(rows=selectedTx()) {
@@ -91,26 +133,153 @@
     const s=stats(); const link=state.linkage?.summary;
     $('#view-overview').innerHTML=`<div class="section-kicker">${esc(scope())} · The ledger at a glance</div><div class="metrics">${metric('net','Net obligations',money(s.net),`${money(s.negative)} in negative adjustments retained`)}${metric('awards','Contract awards',integer(s.awards),`${integer(s.transactions)} transaction actions`)}${metric('recipients','Identified recipients',integer(s.recipients),'Legal recipients · identifiers before names')}${metric('hhi','Supplier concentration',dec(s.hhi),`HHI / 10,000 · top 4 share ${pct(s.top4)}`)}</div>${flow()}<div class="grid"><section class="panel">${panelHead('A three-year perspective','Net obligations by federal fiscal year','ACTUAL TRANSACTIONS')}${annualChart()}<div class="panel-footer"><span>Fiscal years run October 1 to September 30.</span><button class="text-link" data-evidence="annual">Formula & SQL ↗</button></div></section><section class="panel competition-panel">${panelHead('Competition, as reported','Source classifications by action')}${competitionViz(s)}<div class="panel-footer"><span>No inferred bids or tender scores.</span><button class="text-link" data-evidence="competition">Inspect evidence ↗</button></div></section></div><div class="callout"><span class="callout-icon" aria-hidden="true">⋈</span><div><h3>Would a different entity match change the answer?</h3><p>${esc(link?.interpretation||'Explore supplier identity uncertainty separately from the administrative identifiers in the source. A similar name does not justify merging two recipients.')}</p></div><button class="text-link" data-tab="uncertainty">Test the conclusion ↗</button></div><section class="panel">${panelHead('Where the commitments go','Recipients ordered by positive-net balances. Large totals are not a risk ranking.')} ${recipientTable()}<div class="panel-footer"><span>${integer(s.recipients)} recipients in this selection · shares use positive recipient net balances</span><button class="text-link" data-evidence="top">Formula & SQL ↗</button></div></section>${researchFindings()}`;
   }
-  function filteredAwards() {
-    const candidates=state.selectedRecipient?awardsForRecipient(state.selectedRecipient):selectedAwards();
-    return candidates.filter(r=>`${r.award_id} ${r.piid||''} ${r.recipient_name} ${r.description}`.toLowerCase().includes(state.search.toLowerCase()));
+  const PUBLIC_SCHEMA='civicledger-snapshot-v1';
+  const projectionDigests={};
+  function sourceIdentity() {
+    const {snapshot_id,public_csv_sha256,generation_id,query_sha256}=state.data.meta;
+    if(!snapshot_id || !public_csv_sha256)throw Error('Source identity is missing.');
+    if(generation_id || query_sha256) {
+      if(!generation_id || !query_sha256)throw Error('Incomplete generation identity.');
+      return {schema:INVESTIGATION_SCHEMA,source:{generation_id,snapshot_id,public_csv_sha256,query_sha256}};
+    }
+    if(Object.keys(projectionDigests).length!==4)throw Error('Open this snapshot over HTTPS or localhost to save and reopen investigations.');
+    return {schema:PUBLIC_SCHEMA,source:{snapshot_id,public_csv_sha256,projections:{...projectionDigests}}};
   }
-  function renderExplorer() {
+  function currentSelection() {
+    return {fiscal_year:state.year,search:state.search,award_id:state.selectedAward,recipient_id:state.selectedRecipient};
+  }
+  function filteredAwards({fiscal_year:year,recipient_id,search}=currentSelection()) {
+    const candidates=recipient_id?awardsForRecipient(recipient_id,year):selectedAwards(year);
+    if(!search)return candidates;
+    const needle=search.toLowerCase(),index=awardIndex(year).searchable;
+    return candidates.filter(a=>index.get(a.award_id).includes(needle));
+  }
+  function renderExplorer(returnTo=null) {
     const awards=selectedAwards();
     if (state.selectedAward&&!awards.some(a=>a.award_id===state.selectedAward)) state.selectedAward=null;
     let detail='';
     if(state.selectedAward) detail=awardDetail(state.selectedAward);
     else if(state.selectedRecipient) detail=recipientDetail(state.selectedRecipient);
     const filtered=filteredAwards();
-    const selected=stats(investigationRows({fiscal_year:state.year,search:state.search,award_id:state.selectedAward,recipient_id:state.selectedRecipient}));
+    if(returnTo) {
+      const index=filtered.findIndex(a=>a.award_id===returnTo);
+      if(index>=0)state.page=1+Math.floor(index/state.pageSize);
+    }
+    const selected=stats(investigationRows(currentSelection(),filtered));
     const pages=Math.max(1,Math.ceil(filtered.length/state.pageSize));state.page=Math.min(state.page,pages);
     const shown=filtered.slice((state.page-1)*state.pageSize,state.page*state.pageSize);
-    $('#view-explorer').innerHTML=`${detail}<section class="panel"><div class="panel-header"><div><h2>Investigation selection</h2><p>${integer(selected.transactions)} transaction actions · ${integer(selected.awards)} awards · ${integer(selected.recipients)} recipients</p><p>Signed net ${money(selected.net,false)} · positive action obligations ${money(selected.positive,false)} · HHI denominator ${money(selected.concentrationDenominator,false)} · HHI ${dec(selected.hhi)}</p><p class="footnote">Search, fiscal year and selected award or recipient determine these metrics. Obligations are commitments, not payments.</p></div></div></section><section class="panel">${panelHead(state.selectedRecipient?'Awards for this recipient':'The award ledger',state.selectedRecipient?'Amounts shown are actions attributed to this recipient. Open an award for its complete selected-window history.':'Select an award to follow its modifications and source records.')}<div class="table-controls"><label class="search"><span class="sr-only" hidden>Search award ledger</span><input aria-label="Search awards or recipients" id="award-search" type="search" placeholder="Search awards, recipients, descriptions…" value="${esc(state.search)}"></label>${state.selectedRecipient?'<button class="button secondary small" data-clear-recipient>All recipients</button>':''}<span class="result-count">${integer(filtered.length)} awards</span></div><div class="table-wrap"><table><thead><tr><th>Award / recipient</th><th class="number">Net obligations</th><th class="number">${state.selectedRecipient?'Attributed actions':'Actions'}</th><th>Latest action</th><th></th></tr></thead><tbody>${shown.map(a=>`<tr><td class="name"><button data-award="${esc(a.award_id)}">${esc(a.piid||a.award_id)}</button><div class="muted" style="font-size:9px;margin-top:4px">${state.selectedRecipient?'Latest award recipient: ':''}${esc(a.recipient_name)}${a.recipient_ids?.length>1?' · recipient changed':''}</div></td><td class="number ${(a.attributed_net_obligations??a.net_obligations)<0?'negative-text':''}">${money(a.attributed_net_obligations??a.net_obligations)}${a.attributed_net_obligations!=null&&a.recipient_ids?.length>1?`<div class="muted" style="font:8px var(--sans);margin-top:4px">Full award: ${money(a.full_award_net_obligations)}</div>`:''}</td><td class="number">${integer(a.attributed_transaction_count??a.transaction_count)}</td><td class="no-wrap muted">${fmtDate(a.attributed_last_action??a.last_action)}</td><td><button class="text-link" data-award="${esc(a.award_id)}" aria-label="Explore award ${esc(a.piid||a.award_id)}">↗</button></td></tr>`).join('')||'<tr><td colspan="5"><div class="empty">No awards match this search. Try a shorter recipient name or clear the search.</div></td></tr>'}</tbody></table></div><div class="pagination"><span>Page ${state.page} of ${pages}</span><button class="button secondary small" data-page="${state.page-1}" ${state.page===1?'disabled':''} aria-label="Previous page">←</button><button class="button secondary small" data-page="${state.page+1}" ${state.page===pages?'disabled':''} aria-label="Next page">→</button></div><div class="panel-footer"><span>Amounts cover actions in ${esc(scope())}, not the lifetime award ceiling.</span><button class="text-link" data-evidence="flow">Trace the ledger ↗</button></div></section>`;
+    const recipient=Boolean(state.selectedRecipient);
+    $('#view-explorer').innerHTML=`${detail}
+      <section class="panel scope-summary" aria-labelledby="selection-heading">
+        <h2 id="selection-heading">Investigation selection</h2>
+        <p role="status">${integer(selected.transactions)} transaction actions · ${integer(selected.awards)} awards · ${integer(selected.recipients)} recipients</p>
+        <dl>
+          <div><dt>Signed net</dt><dd>${money(selected.net,false)}</dd></div>
+          <div><dt>Positive action obligations</dt><dd>${money(selected.positive,false)}</dd></div>
+          <div><dt>HHI denominator</dt><dd>${money(selected.concentrationDenominator,false)}</dd></div>
+          <div><dt>HHI</dt><dd>${dec(selected.hhi)}</dd></div>
+        </dl>
+        <p class="footnote">Search finds awards by any matching action. Totals include those awards’ actions in the selected years${recipient?', restricted to this recipient':''}. Obligations are commitments, not payments.</p>
+        <button class="button secondary" data-selection-dossier>Export ${integer(selected.transactions)} actions</button>
+      </section>
+      <section class="panel">
+        ${panelHead(recipient?'Awards for this recipient':'The award ledger',
+          recipient?'Amounts cover this recipient’s actions. Open an award for its complete selected-window history.':'Select an award to follow its modifications and source records.')}
+        <div class="table-controls">
+          <label class="search" for="award-search">Search awards, modifications, transactions or recipients
+            <input id="award-search" type="search" placeholder="Search the selected years" value="${esc(state.search)}">
+          </label>
+          ${recipient?'<button class="button secondary small" data-clear-recipient>All recipients</button>':''}
+          <span class="result-count" role="status">${integer(filtered.length)} awards</span>
+        </div>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Award ledger, scroll horizontally for all columns">
+          <table>
+            <thead><tr><th>Award / recipient</th><th class="number">Net obligations</th><th class="number">${recipient?'Attributed actions':'Actions'}</th><th>Latest action</th></tr></thead>
+            <tbody>${shown.map(a=>`
+              <tr>
+                <td class="name"><button data-award="${esc(a.award_id)}">${esc(a.piid||a.award_id)}</button>
+                  <div class="muted">${recipient?'Latest award recipient: ':''}${esc(a.recipient_name)}${a.recipient_ids?.length>1?' · recipient changed':''}</div></td>
+                <td class="number ${(a.attributed_net_obligations??a.net_obligations)<0?'negative-text':''}">
+                  ${money(a.attributed_net_obligations??a.net_obligations,false)}
+                  ${a.attributed_net_obligations!=null&&a.recipient_ids?.length>1?`<div class="muted">Full award: ${money(a.full_award_net_obligations,false)}</div>`:''}
+                </td>
+                <td class="number">${integer(a.attributed_transaction_count??a.transaction_count)}</td>
+                <td class="no-wrap muted">${fmtDate(a.attributed_last_action??a.last_action)}</td>
+              </tr>`).join('')||'<tr><td colspan="4"><div class="empty">No awards match this search. Try a shorter recipient name or clear the search.</div></td></tr>'}
+            </tbody>
+          </table>
+        </div>
+        <div class="pagination">
+          <span>Page ${state.page} of ${pages}</span>
+          <button class="button secondary small" data-page="${state.page-1}" ${state.page===1?'disabled':''} aria-label="Previous page">←</button>
+          <button class="button secondary small" data-page="${state.page+1}" ${state.page===pages?'disabled':''} aria-label="Next page">→</button>
+        </div>
+        <div class="panel-footer"><span>Amounts cover actions in ${esc(scope())}, not the lifetime award ceiling.</span>
+          <button class="text-link" data-evidence="flow">Trace the ledger ↗</button>
+        </div>
+      </section>`;
   }
+  function signedHistory(rows) {
+    let cents=0;
+    const dates=new Map();
+    for (const row of rows) dates.set(row.action_date,(dates.get(row.action_date)||0)+1);
+    return [...rows].sort(ordered).map(row=>{
+      const previous=cents;
+      cents+=Math.round(row.obligation*100);
+      if(!Number.isSafeInteger(cents))throw Error('Balance exceeds exact cent range.');
+      return {row,before:previous/100,after:cents/100,sameDay:dates.get(row.action_date)>1,
+        kind:row.obligation<0?'negative':row.obligation>0?'positive':'zero'};
+    });
+  }
+  function timeline(rows) {
+    const entries=signedHistory(rows);
+    const count=kind=>entries.filter(entry=>entry.kind===kind).length;
+    const positive=moneySum(rows,r=>Math.max(0,r.obligation));
+    const reductions=moneySum(rows,r=>Math.min(0,r.obligation));
+    return `<section class="balance" aria-labelledby="balance-title">
+      <h3 id="balance-title">Signed action ledger</h3>
+      <dl>
+        <div><dt>Positive commitments</dt><dd>${money(positive,false)}</dd></div>
+        <div><dt>Reductions</dt><dd class="negative-text">${money(reductions,false)}</dd></div>
+        <div><dt>Window net</dt><dd>${money(entries.at(-1).after,false)}</dd></div>
+      </dl>
+      <div class="ledger-jumps">
+        <button class="text-link" data-focus-notes>Go to notes ↓</button>
+        <button class="text-link" data-clear-award>Back to results ↓</button>
+      </div>
+      <label for="action-filter">Show in this timeline</label>
+      <select id="action-filter">
+        <option value="all">All actions (${entries.length})</option>
+        <option value="negative">Reductions (${count('negative')})</option>
+        <option value="positive">Increases (${count('positive')})</option>
+        <option value="zero">No change (${count('zero')})</option>
+      </select>
+      <p>Balances and exports include every selected action. Filtering hides rows only.
+      ${entries.some(e=>e.sameDay)?'Same-day actions use source revision time, then transaction ID. Actual action times are unknown.':''}</p>
+      <p role="status" id="action-count">${entries.length} actions shown</p>
+      <ol class="timeline" id="action-history">${entries.map(({row:t,before,after,kind,sameDay})=>
+        `<li data-flow="${kind}" class="${kind==='negative'?'deobligation':''}">
+          <div class="timeline-top"><span class="timeline-date">${fmtDate(t.action_date)}${sameDay?' · same day':''}</span>
+          <strong class="timeline-amount ${kind==='negative'?'negative-text':''}">${money(t.obligation,false)}</strong></div>
+          <p><b>${esc(t.modification_number || 'Recorded action')}</b> · ${esc(t.recipient_name)}</p>
+          <p class="running-total">Balance ${money(before,false)} → ${money(after,false)}</p>
+          <div class="timeline-id">${esc(t.transaction_id)}</div>
+        </li>`).join('')}</ol></section>`;
+  }
+  document.addEventListener('change',event=>{
+    if(event.target.id!=='action-filter')return;
+    const kind=event.target.value;
+    let count=0;
+    for(const li of $$('#action-history li')) {
+      li.hidden=kind!=='all'&&li.dataset.flow!==kind;
+      if(!li.hidden)count++;
+    }
+    $('#action-count').textContent=count?count+' action'+(count===1?'':'s')+' shown':'No actions match. Choose another view.';
+  });
   function awardDetail(id) {
     const a=selectedAwards().find(a=>a.award_id===id);if(!a)return '';
-    const tx=selectedTx().filter(r=>r.award_id===id).sort((a,b)=>String(a.action_date).localeCompare(String(b.action_date))||String(a.transaction_id).localeCompare(String(b.transaction_id)));let cumulative=0;
-    return `<section class="panel" style="margin-bottom:24px"><div class="detail-heading"><p class="eyebrow">AWARD DETAIL · ${esc(a.piid||a.award_id)}</p><h2>${esc(a.piid||a.award_id)}</h2><p>Latest reported recipient: <strong>${esc(a.recipient_name)}</strong>${a.recipient_names?.length>1?` · Recipient history: ${esc(a.recipient_names.join(' → '))}`:''}</p><p>${esc(a.description)}</p></div><div class="detail-stats"><div><span>Net in selection</span><strong>${money(a.net_obligations)}</strong></div><div><span>Recorded actions</span><strong>${integer(tx.length)}</strong></div><div><span>Recipient</span><button class="text-link" data-recipient="${esc(a.recipient_id)}">View entity ↗</button></div><div><span>Official evidence</span><a class="text-link" href="${safeUrl(a.source_url)}" target="_blank" rel="noopener">USAspending award ↗</a></div></div><div class="grid equal"><div><h3 style="font-size:12px;margin-bottom:20px">Modification timeline</h3><ol class="timeline">${tx.slice(0,60).map(t=>{cumulative+=t.obligation;return `<li class="${t.obligation<0?'deobligation':''}"><div class="timeline-top"><span class="timeline-date">${fmtDate(t.action_date)}</span><strong class="timeline-amount ${t.obligation<0?'negative-text':''}">${money(t.obligation,false)}</strong></div><p>${esc(get(t,['modification_number','modification_id'],'Recorded action'))} · ${esc(t.recipient_name)} · Cumulative in selection: ${money(cumulative)}</p><div class="timeline-id">${esc(t.transaction_id)}</div></li>`;}).join('')}</ol>${tx.length>60?`<p class="footnote">Showing the first 60 of ${tx.length} actions. Export the dossier for all selected transaction records.</p>`:''}</div><div class="prose"><h3>What this history shows</h3><p>Each point is one source transaction. Positive obligations increase the recorded commitment; negative obligations reduce it. A modification is not automatically a new award.</p><h3>Competition in these actions</h3>${competitionViz(stats(tx))}<h3>Before drawing a conclusion</h3><p>Continuing work, administrative corrections, option exercises, and closeouts can explain substantial changes. Award values and ceilings may be revised and should not be substituted for transaction obligations.</p><button class="text-link" data-award-evidence="${esc(id)}">Inspect source-to-metric lineage ↗</button></div></div><div class="panel-footer"><span>Cumulative values begin at the first action in the selected cohort, not at award inception.</span><button class="text-link" data-clear-award>Close award detail ↑</button></div></section>`;
+    const tx=awardIndex(state.year).groups[id];
+    return `<section class="panel" style="margin-bottom:24px"><div class="detail-heading"><p class="eyebrow">AWARD DETAIL · ${esc(a.piid||a.award_id)}</p><h2 id="award-heading" tabindex="-1">${esc(a.piid||a.award_id)}</h2><p>Latest reported recipient: <strong>${esc(a.recipient_name)}</strong>${a.recipient_names?.length>1?` · Recipient history: ${esc(a.recipient_names.join(' → '))}`:''}</p><p>${esc(a.description)}</p></div><div class="detail-stats"><div><span>Net in selection</span><strong>${money(a.net_obligations)}</strong></div><div><span>Recorded actions</span><strong>${integer(tx.length)}</strong></div><div><span>Recipient</span><button class="text-link" data-recipient="${esc(a.recipient_id)}">View entity ↗</button></div><div><span>Official evidence</span><a class="text-link" href="${safeUrl(a.source_url)}" target="_blank" rel="noopener">USAspending award ↗</a></div></div><div class="grid equal">${timeline(tx)}<div class="prose"><h3>What this history shows</h3><p>Each row is one source transaction. Positive obligations increase the commitment and negative obligations reduce it. A modification is not automatically a new award.</p><h3>Competition in these actions</h3>${competitionViz(stats(tx))}<h3>Before drawing a conclusion</h3><p>Continuing work, administrative corrections, option exercises, and closeouts can explain substantial changes. Award values and ceilings may be revised and should not be substituted for transaction obligations.</p><button class="text-link" data-award-evidence="${esc(id)}">Inspect source-to-metric lineage ↗</button></div></div><div class="panel-footer"><span>Cumulative values begin at the first action in the selected cohort, not at award inception.</span><button class="text-link" data-clear-award>Close award detail ↑</button></div></section>`;
   }
   function recipientDetail(id) {
     const rows=selectedTx().filter(r=>r.recipient_id===id),r=recipientRows(rows)[0];if(!r)return '';
@@ -187,7 +356,7 @@
   }
   function awardEvidence(id) {
     const tx=selectedTx().filter(t=>t.award_id===id);const a=selectedAwards().find(a=>a.award_id===id);if(!a)return;
-    openDialog('Award source-to-metric lineage',`<h3>Evidence identifiers</h3><p class="break">Award: ${esc(id)}<br>Recipient: ${esc(a.recipient_id)}</p><p><a href="${safeUrl(a.source_url)}" target="_blank" rel="noopener">Open the original USAspending award ↗</a></p><h3>Formula</h3><p>Net obligations in selection = sum of ${integer(tx.length)} source transaction obligations, including negative adjustments.</p><pre>SELECT transaction_id, action_date, obligation,\n SUM(obligation) OVER (ORDER BY action_date, transaction_id)\n AS cumulative_in_selection\nFROM fact_transactions\nWHERE award_id = :award_id AND fiscal_year = :fiscal_year;</pre><h3>Constituent source records</h3><pre>${esc(JSON.stringify(tx.map(t=>({transaction_id:t.transaction_id,date:t.action_date,obligation:t.obligation,modification:t.modification_number||null})),null,2))}</pre><h3>Interpretation</h3><p class="evidence-note">The bounded cohort may begin after award inception. Cumulative values shown here are not the full lifetime award value. Option exercises, changed requirements, and closeouts are plausible explanations for adjustments.</p>`);
+    openDialog('Award source-to-metric lineage',`<h3>Evidence identifiers</h3><p class="break">Award: ${esc(id)}<br>Recipient: ${esc(a.recipient_id)}</p><p><a href="${safeUrl(a.source_url)}" target="_blank" rel="noopener">Open the original source ↗</a></p><h3>Formula</h3><p>Net obligations in selection = sum of ${integer(tx.length)} source transaction obligations, including negative adjustments.</p><pre>SELECT transaction_id, action_date, obligation,\n SUM(obligation) OVER (ORDER BY action_date, source_last_modified, transaction_id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)\n AS cumulative_in_selection\nFROM fact_transactions\nWHERE award_id = :award_id AND (:fiscal_year IS NULL OR fiscal_year = :fiscal_year);</pre><h3>Constituent source records</h3><pre>${esc(JSON.stringify(tx.map(t=>({transaction_id:t.transaction_id,date:t.action_date,obligation:t.obligation,modification:t.modification_number||null})),null,2))}</pre><h3>Interpretation</h3><p class="evidence-note">The bounded cohort may begin after award inception. Cumulative values shown here are not the full lifetime award value. Option exercises, changed requirements, and closeouts are plausible explanations for adjustments.</p>`);
   }
   function linkageMethod() {
     const l=state.linkage||{},method=l.method||{};
@@ -204,18 +373,16 @@
   function download(filename,content,type='application/json') {const b=new Blob([content],{type}),u=URL.createObjectURL(b),a=document.createElement('a');a.href=u;a.download=filename;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),1500);toast(`Downloaded ${filename}`);}
   function toast(message) {const t=$('#toast');t.textContent=message;t.hidden=false;clearTimeout(toast.timer);toast.timer=setTimeout(()=>t.hidden=true,6500);}
   const INVESTIGATION_SCHEMA='civicledger-investigation-v1';
-  function investigationRows(selection) {
-    const prior={year:state.year,search:state.search,selectedAward:state.selectedAward,selectedRecipient:state.selectedRecipient};
-    try {
-      Object.assign(state,{year:selection.fiscal_year,search:selection.search,selectedAward:selection.award_id,selectedRecipient:selection.recipient_id});
-      const ids=new Set(filteredAwards().map(r=>r.award_id));
-      return selectedTx().filter(t=>ids.has(t.award_id)&&(!state.selectedAward||t.award_id===state.selectedAward)&&(!state.selectedRecipient||t.recipient_id===state.selectedRecipient));
-    } finally { Object.assign(state,prior); }
+  function investigationRows(selection,awards=filteredAwards(selection)) {
+    const ids=new Set(awards.map(award=>award.award_id));
+    return selectedTx(selection.fiscal_year).filter(row=>ids.has(row.award_id)
+      &&(!selection.award_id||row.award_id===selection.award_id)
+      &&(!selection.recipient_id||row.recipient_id===selection.recipient_id));
   }
   function validateInvestigation(selection,notes,scenario) {
     if(!selection||typeof selection!=='object'||Array.isArray(selection)||Object.keys(selection).sort().join(',')!=='award_id,fiscal_year,recipient_id,search'||typeof selection.search!=='string')throw Error('Invalid or incomplete investigation selection.');
     if(selection.search.length>500)throw Error('Search is longer than 500 characters. Shorten it before saving or reopening; the text has been kept.');
-    if(!(['all',...state.data.years.map(String)].includes(selection.fiscal_year))||![selection.award_id,selection.recipient_id].every(x=>x===null||typeof x==='string')||typeof notes!=='string'||notes.length>10000||!scenario||typeof scenario!=='object'||Array.isArray(scenario)||Object.keys(scenario).length>1)throw Error('Invalid or incomplete investigation selection.');
+    if(!(['all',...state.data.years.map(String)].includes(selection.fiscal_year))||![selection.award_id,selection.recipient_id].every(x=>x===null||(typeof x==='string'&&x.length>0))||typeof notes!=='string'||notes.length>10000||!scenario||typeof scenario!=='object'||Array.isArray(scenario)||Object.keys(scenario).length>1)throw Error('Invalid or incomplete investigation selection.');
     for(const [id,choice] of Object.entries(scenario)) {
       const item=[...(state.linkage?.queue||[]),...(state.linkage?.experiments?.queue||[])].find(x=>String(x.id)===id);
       if(!item||!['merged','separate','unresolved'].includes(choice))throw Error('Unknown conditional identity preview.');
@@ -228,32 +395,44 @@
     const ak=Object.keys(a).sort(),bk=Object.keys(b).sort();
     return ak.length===bk.length&&ak.every((k,i)=>k===bk[i]&&sameValues(a[k],b[k]));
   }
-  function investigation() {
-    const meta=state.data.meta;
-    if(!meta.generation_id||!meta.query_sha256||!meta.public_csv_sha256)throw Error('This release has no verified generation identity. Build a generation before saving an investigation.');
-    const selection={fiscal_year:state.year,search:state.search,award_id:state.selectedAward,recipient_id:state.selectedRecipient};
-    const notes=$('#investigation-notes').value;
-    validateInvestigation(selection,notes,state.scenario);
+  function validatedRows(selection,notes,scenario) {
+    validateInvestigation(selection,notes,scenario);
     const rows=investigationRows(selection);
-    if((selection.award_id&&!rows.some(r=>r.award_id===selection.award_id))||(selection.recipient_id&&!rows.some(r=>r.recipient_id===selection.recipient_id)))throw Error('Selected award or recipient has no matching records.');
-    return {schema:INVESTIGATION_SCHEMA,source:{generation_id:meta.generation_id,snapshot_id:meta.snapshot_id,public_csv_sha256:meta.public_csv_sha256,query_sha256:meta.query_sha256},selection,
+    const {award_id,recipient_id,fiscal_year}=selection;
+    if((award_id&&!rows.length)||(recipient_id&&!selectedTx(fiscal_year).some(r=>r.recipient_id===recipient_id))){
+      throw Error('Selected award or recipient has no matching records.');
+    }
+    return rows;
+  }
+  function investigation() {
+    const identity=sourceIdentity();
+    const selection=currentSelection();
+    const notes=$('#investigation-notes').value;
+    const rows=validatedRows(selection,notes,state.scenario);
+    return {...identity,selection,
       scenario:structuredClone(state.scenario),notes,record_ids:rows.map(r=>r.transaction_id).sort(),metrics:stats(rows),
       limitation:'Entity choices are conditional previews, not source adjudications. Obligations are commitments, not payments.'};
   }
   function openInvestigation(saved) {
-    const meta=state.data.meta;
-    if(!meta.generation_id||!meta.query_sha256||!meta.public_csv_sha256)throw Error('The open release has no verified generation identity.');
-    if(!saved||saved.schema!==INVESTIGATION_SCHEMA||!saved.source||saved.source.generation_id!==meta.generation_id||saved.source.snapshot_id!==meta.snapshot_id||saved.source.public_csv_sha256!==meta.public_csv_sha256||saved.source.query_sha256!==meta.query_sha256)throw Error('Investigation source or query identity differs from the open generation. To reopen it, start the workspace with --generation '+(/^[0-9a-f]{32}$/.test(saved?.source?.generation_id||'')?saved.source.generation_id:'<saved generation ID>')+'.');
+    const identity=sourceIdentity();
+    if(!saved || saved.schema!==identity.schema || !sameValues(saved.source,identity.source)) {
+      const id=saved?.source?.generation_id;
+      if(saved?.schema===INVESTIGATION_SCHEMA && /^[0-9a-f]{32}$/.test(id||'')){
+        throw Error('Investigation source or query differs. Start the original workspace with --generation '+id+'.');
+      }
+      throw Error('Open this file with the exact public snapshot used to save it. A full dossier is a separate export.');
+    }
     const q=saved.selection;
-    validateInvestigation(q,saved.notes,saved.scenario);
-    const rows=investigationRows(q);
-    if((q.award_id&&!rows.some(r=>r.award_id===q.award_id))||(q.recipient_id&&!rows.some(r=>r.recipient_id===q.recipient_id)))throw Error('Selected award or recipient has no matching records.');
+    const rows=validatedRows(q,saved.notes,saved.scenario);
     if(!sameValues(rows.map(r=>r.transaction_id).sort(),saved.record_ids)||!sameValues(stats(rows),saved.metrics))throw Error('Saved claims differ from this generation; no state was restored.');
     Object.assign(state,{year:q.fiscal_year,search:q.search,selectedAward:q.award_id,selectedRecipient:q.recipient_id,scenario:{...saved.scenario},page:1});
-    $('#fiscal-year').value=q.fiscal_year;$('#investigation-notes').value=saved.notes;render();switchTab('explorer');
+    $('#fiscal-year').value=q.fiscal_year;
+    $('#investigation-notes').value=saved.notes;
+    render();
+    switchTab('explorer');
   }
   function dossier(c=null) {
-    const tx=c?state.data.transactions:selectedTx().filter(t=>(!state.selectedAward||t.award_id===state.selectedAward)&&(!state.selectedRecipient||t.recipient_id===state.selectedRecipient));
+    const tx=c?state.data.transactions:investigationRows(currentSelection());
     const selection=c?{fiscal_year:'all',scope:'Fixed case evidence uses the complete FY2022–FY2024 cohort, independent of explorer filters.',case_id:c.id,case_award_id:c.record?.award_id||null,case_transaction_id:c.record?.transaction_id||null}:{fiscal_year:state.year,award_id:state.selectedAward,recipient_id:state.selectedRecipient,view:state.tab};
     return {title:'CIVICLEDGER reproducible case dossier',exported_at:new Date().toISOString(),snapshot:state.data.meta,selection,metrics:stats(tx),definitions:metricDefs,case:c,entity_scenario_previews:state.scenario,entity_scenario_evidence:Object.keys(state.scenario).map(id=>([...(state.linkage?.queue||[]),...(state.linkage?.experiments?.queue||[])]).find(q=>String(q.id)===id)).filter(Boolean),entity_scenario_scope:'One conditional pair preview at a time; all other components remain unresolved. Conditional mean metrics and modal sampled rankings are not a joint resolved partition.',source_records:tx,limitations:['Obligations are commitments, not cash outlays.','Transaction totals are bounded to the retained cohort.','Entity scenario previews are not identity adjudications.','Patterns are descriptive and do not establish misconduct.'],reproduction:{repository:state.data.meta.repository||'https://github.com/nazeeh111/civicledger',raw_manifest:state.data.meta.raw_manifest,filters:state.data.meta.filters}};
   }
@@ -269,10 +448,20 @@
     document.title=`CivicLedger · ${tabs[tab].label}`;
   }
   function render() {renderOverview();renderExplorer();renderUncertainty();renderCases();renderMethods();switchTab(state.tab,false);}
-  function navigateExplorer(award=null,recipient=null) {state.selectedAward=award;state.selectedRecipient=recipient;state.page=1;state.search='';renderExplorer();switchTab('explorer');window.scrollTo({top:0,behavior:'smooth'});}
+  function navigateExplorer(award=null,recipient=null) {
+    state.selectedAward=award;
+    state.selectedRecipient=recipient;
+    if(!award||state.tab!=='explorer'||!filteredAwards().some(a=>a.award_id===award)){
+      state.search='';
+      state.page=1;
+    }
+    renderExplorer();switchTab('explorer');
+    if(award)$('#award-heading')?.focus();
+    else $('#award-search')?.focus();
+  }
   document.addEventListener('click',event=>{
     const b=event.target.closest('button,a');if(!b)return;
-    if(b.dataset.tab){event.preventDefault();switchTab(b.dataset.tab);window.scrollTo({top:0,behavior:'smooth'});}
+    if(b.dataset.tab){event.preventDefault();switchTab(b.dataset.tab);window.scrollTo({top:0,behavior:'auto'});}
     else if(b.dataset.evidence){showEvidence(b.dataset.evidence);}
     else if(b.dataset.reportEvidence){reportEvidence(b.dataset.reportEvidence);}
     else if(b.hasAttribute('data-provenance')){provenance();}
@@ -280,27 +469,75 @@
     else if(b.hasAttribute('data-open-explorer')){navigateExplorer();}
     else if(b.dataset.award){navigateExplorer(b.dataset.award,null);}
     else if(b.dataset.recipient){navigateExplorer(null,b.dataset.recipient);}
-    else if(b.hasAttribute('data-clear-award')){state.selectedAward=null;renderExplorer();}
-    else if(b.hasAttribute('data-clear-recipient')){state.selectedRecipient=null;state.selectedAward=null;state.page=1;renderExplorer();}
-    else if(b.dataset.page){state.page=num(b.dataset.page);renderExplorer();}
+    else if(b.hasAttribute('data-clear-award')){
+      const previous=state.selectedAward;
+      state.selectedAward=null;renderExplorer(previous);
+      ($$('#view-explorer [data-award]').find(button=>button.dataset.award===previous)||$('#award-search'))?.focus();
+    }
+    else if(b.hasAttribute('data-focus-notes'))$('#investigation-notes').focus();
+    else if(b.hasAttribute('data-clear-recipient')){state.selectedRecipient=null;state.selectedAward=null;state.page=1;renderExplorer();$('#award-search').focus();}
+    else if(b.dataset.page){
+      state.page=num(b.dataset.page);renderExplorer();
+      ($('#view-explorer [data-award]')||$('#award-search')).focus();
+    }
     else if(b.dataset.awardEvidence){awardEvidence(b.dataset.awardEvidence);}
     else if(b.hasAttribute('data-linkage-method')){linkageMethod();}
     else if(b.dataset.scenarioId){state.scenario={};state.scenario[b.dataset.scenarioId]=b.dataset.scenario;const focusId=b.dataset.scenarioId,focusChoice=b.dataset.scenario;renderUncertainty();const next=$$('.scenario-btn').find(x=>x.dataset.scenarioId===focusId&&x.dataset.scenario===focusChoice);next?.focus({preventScroll:true});}
     else if(b.dataset.queueEvidence){queueEvidence(b.dataset.queueEvidence,b.dataset.experimental==='true');}
     else if(b.dataset.case){caseDialog(b.dataset.case);}
+    else if(b.hasAttribute('data-selection-dossier')){
+      try { download('civicledger-selection.json',JSON.stringify(dossier(),null,2)); }
+      catch(error){toast(error.message);}
+    }
     else if(b.dataset.caseJson){const c=state.cases.find((c,i)=>String(c.id??i)===b.dataset.caseJson);download(`civicledger-${c.id||'case'}-dossier.json`,JSON.stringify(dossier(c),null,2));}
     else if(b.dataset.caseMemo){const c=state.cases.find((c,i)=>String(c.id??i)===b.dataset.caseMemo);download(`civicledger-${c.id||'case'}-memo.txt`,decisionMemo(c),'text/plain');}
   });
   $('#fiscal-year').addEventListener('change',event=>{state.year=event.target.value;state.page=1;state.selectedAward=null;state.selectedRecipient=null;render();});
-  document.addEventListener('input',event=>{if(event.target.id==='award-search'){const start=event.target.selectionStart;state.search=event.target.value;state.page=1;renderExplorer();const input=$('#award-search');input.focus();input.setSelectionRange(start,start);}});
-  $('#export-dossier').addEventListener('click',()=>{if(!state.data)return;try{if(!state.data.meta.generation_id){download('civicledger-legacy-dossier.json',JSON.stringify(dossier(),null,2));toast('Legacy dossier exported. Build a generation for a reopenable investigation.');return;}download('civicledger-investigation.json',JSON.stringify(investigation(),null,2));}catch(error){toast(error.message);}});
+  document.addEventListener('input',event=>{if(event.target.id==='award-search'){const start=event.target.selectionStart;state.search=event.target.value;state.selectedAward=null;state.page=1;renderExplorer();const input=$('#award-search');input.focus();input.setSelectionRange(start,start);}});
+  $('#export-dossier').addEventListener('click',()=>{
+    if(!state.data)return;
+    try {
+      const file=investigation();
+      const name=file.schema===PUBLIC_SCHEMA?'civicledger-snapshot.json':'civicledger-investigation.json';
+      download(name,JSON.stringify(file,null,2));
+    } catch(error){toast(error.message);}
+  });
+  let importNumber=0;
+  const draft=()=>JSON.stringify([currentSelection(),state.scenario,$('#investigation-notes').value]);
+  async function importInvestigation(file) {
+    const ticket=++importNumber, pending=draft();
+    try {
+      if(file.size>2000000)throw Error('Investigation exceeds 2 MB.');
+      const saved=JSON.parse(await file.text());
+      if(ticket!==importNumber)return;
+      if(pending!==draft())throw Error('The current selection or notes changed. Reopen the file to replace this draft.');
+      const notes=$('#investigation-notes').value;
+      if(notes && notes!==saved?.notes && !window.confirm('Replace the current notes with those in the selected investigation?'))return;
+      openInvestigation(saved);
+      ($('#award-heading') || $('#award-search'))?.focus();
+      toast('Investigation reopened and recomputed.');
+    } catch(error){if(ticket===importNumber)toast(error.message);}
+  }
   $('#open-investigation-button').addEventListener('click',()=>$('#open-investigation').click());
-  $('#open-investigation').addEventListener('change',async event=>{try{const file=event.target.files[0];if(!file)return;if(file.size>2000000)throw Error('Investigation exceeds 2 MB.');openInvestigation(JSON.parse(await file.text()));toast('Investigation reopened and recomputed.');}catch(error){toast(error.message);}finally{event.target.value='';}});
+  $('#open-investigation').addEventListener('change',event=>{
+    const file=event.target.files[0];
+    event.target.value='';
+    if(file)return importInvestigation(file);
+  });
   $('#evidence-dialog').addEventListener('click',event=>{if(event.target===$('#evidence-dialog')){const r=event.target.getBoundingClientRect();if(event.clientX<r.left||event.clientX>r.right||event.clientY<r.top||event.clientY>r.bottom)event.target.close();}});
   window.addEventListener('hashchange',()=>switchTab(location.hash.slice(1)||'overview',false));
-  async function fetchJSON(file,required=false){try{const r=await fetch(file,{cache:'no-cache'});if(!r.ok)throw new Error(`${file}: HTTP ${r.status}`);return await r.json();}catch(error){if(required)throw error;console.info(`Optional evidence unavailable: ${file}`,error.message);return null;}}
+  async function fetchJSON(file) {
+    const response=await fetch(file,{cache:'no-cache'});
+    if(!response.ok)throw Error(file+': HTTP '+response.status);
+    const data=await response.arrayBuffer();
+    if(globalThis.crypto?.subtle) {
+      const digest=await crypto.subtle.digest('SHA-256',data);
+      projectionDigests[file]=Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,'0')).join('');
+    }
+    return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(data));
+  }
   async function init(){try{
-    const [data,linkage,cases,reports]=await Promise.all([fetchJSON('data.json',true),fetchJSON('linkage.json',true),fetchJSON('cases.json',true),fetchJSON('reports.json',true)]);
+    const [data,linkage,cases,reports]=await Promise.all([fetchJSON('data.json'),fetchJSON('linkage.json'),fetchJSON('cases.json'),fetchJSON('reports.json')]);
     state.data=normalise(data);
     if(linkage?.source?.snapshot_id!==data.meta.snapshot_id||linkage?.source?.public_csv_sha256!==data.meta.public_csv_sha256||reports?.source_snapshot!==data.meta.snapshot_id||reports?.source_csv_sha256!==data.meta.public_csv_sha256)throw Error('Supporting evidence belongs to a different source snapshot.');
     state.linkage=linkage;state.reports=reports;state.cases=(Array.isArray(cases)?cases:cases?.cases||[]).map(c=>{
@@ -315,7 +552,20 @@
     $('#snapshot-label').textContent=`SNAPSHOT · ${fmtDate(m.retrieved_at||m.snapshot_date)} UTC`;$('#footer-snapshot').textContent=`${integer(state.data.transactions.length)} source actions · ${m.snapshot_id||fmtDate(m.retrieved_at)} UTC`;
     $('#source-repo').href=safeUrl(m.repository||'https://github.com/nazeeh111/civicledger');$('#source-repo').target='_blank';$('#source-repo').rel='noopener';
     state.tab=tabs[location.hash.slice(1)]?location.hash.slice(1):'overview';render();$('#loading').hidden=true;$('#app').hidden=false;
-    window.CIVICLEDGER={state,stats,selectedTx,selectedAwards,awardsForRecipient,recipientRows,dossier,investigation,openInvestigation,investigationRows,metricDefs,competitionClass,normalise,decisionMemo};
-  }catch(error){$('#loading').innerHTML=`<span class="loading-mark" aria-hidden="true">▦</span><h1>Evidence unavailable</h1><p>The source snapshot could not be loaded. Please reload the page or inspect the release repository.</p><p class="error-detail">${esc(error.message)}</p><a class="button secondary" href="https://github.com/nazeeh111/civicledger" target="_blank" rel="noopener">Open source repository ↗</a>`;$('#export-dossier').disabled=true;console.error(error);}}
-  init();
+    try {
+      const identity=sourceIdentity();
+      $('#record-mode').textContent=identity.schema===PUBLIC_SCHEMA
+        ? 'Public snapshot · Reopen with these same four data files. Local warehouse generations have their own record format.'
+        : 'Verified local generation · Reopen this investigation with generation '+identity.source.generation_id+'.';
+      $('#export-dossier').disabled=false;
+      $('#open-investigation-button').disabled=false;
+    } catch(error){$('#record-mode').textContent=error.message;}
+    window.CIVICLEDGER={state,stats,signedHistory,importInvestigation,selectedTx,selectedAwards,awardsForRecipient,recipientRows,dossier,investigation,openInvestigation,investigationRows,metricDefs,competitionClass,normalise,decisionMemo};
+  }catch(error){
+    $('#export-dossier').disabled=true;
+    $('#open-investigation-button').disabled=true;
+    $('#loading').innerHTML=`<span class="loading-mark" aria-hidden="true">▦</span><h1>Evidence unavailable</h1><p>The source snapshot could not be loaded. Please reload the page or inspect the release repository.</p><p class="error-detail">${esc(error.message)}</p><button class="button secondary" type="button" id="reload-snapshot">Try again</button>`;
+    $('#reload-snapshot').addEventListener('click',()=>location.reload());
+  }}
+  return init();
 })();

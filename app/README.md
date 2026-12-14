@@ -1,6 +1,10 @@
 # CIVICLEDGER explorer
 
-The app is a buildless, browser-local explorer of the retained public snapshot. For source-bound saved investigations, serve a verified, pinned generation with `python -m civicledger.workspace`. For a retained older investigation use `python -m civicledger.workspace --generation GENERATION_ID`; the saved file records that ID. Mismatched, missing or changed generations are refused. The checked-in `dist/` remains a static release for browsing and does not have a local generation identity. No accounts, API keys, analytics, package installation, or server-side database are needed to explore the published data. Fonts are bundled with their open licenses.
+Serve the static edition from `app/dist` over HTTPS or localhost. A portable save opens against the same evidence files. The local edition additionally requires its original pinned generation. Both recompute the selection before applying it. Use the original edition when reopening older files.
+
+A search selects matching groups. Filtering the timeline changes which rows are visible while preserving the full selected balance. A private save keeps draft text. An action export omits draft text and search terms. Inspect every file before sharing.
+
+For a new pinned workspace run
 
 ```sh
 python -m civicledger.warehouse
@@ -12,6 +16,7 @@ The warehouse exports `dist/data.json`; the linkage analysis exports `dist/linka
 ## Verification
 
 ```sh
+node --test tests/selection.test.cjs
 node --check app/dist/app.js
 node app/check-data.mjs
 ```

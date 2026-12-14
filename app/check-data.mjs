@@ -11,9 +11,9 @@ const nodes=new Map();
 const element=()=>({innerHTML:'',textContent:'',hidden:false,value:'',dataset:{},classList:{toggle(){}},addEventListener(){},setAttribute(){},removeAttribute(){},focus(){}});
 const listeners={};
 const document={querySelector:s=>{if(!nodes.has(s))nodes.set(s,element());return nodes.get(s);},querySelectorAll:()=>[],addEventListener(type,fn){listeners[type]=fn;}};
-const sandbox={document,location:{href:'http://localhost/',hash:''},history:{replaceState(){}},window:{addEventListener(){}},console,URL,Intl,Blob,structuredClone,setTimeout,clearTimeout,fetch:async name=>{const file=path.join(dist,name);return {ok:fs.existsSync(file),status:fs.existsSync(file)?200:404,json:async()=>JSON.parse(fs.readFileSync(file,'utf8'))};}};
-vm.createContext(sandbox);vm.runInContext(fs.readFileSync(path.join(dist,'app.js'),'utf8'),sandbox);
-await new Promise(resolve=>setTimeout(resolve,50));
+const timers={setTimeout:(...args)=>setTimeout(...args).unref(),clearTimeout};
+const sandbox={document,location:{href:'http://localhost/',hash:''},history:{replaceState(){}},window:{addEventListener(){}},console,URL,Intl,Blob,TextDecoder,crypto:crypto.webcrypto,structuredClone,...timers,fetch:async name=>{const file=path.join(dist,name);return new Response(fs.readFileSync(file));}};
+vm.createContext(sandbox);await vm.runInContext(fs.readFileSync(path.join(dist,'app.js'),'utf8'),sandbox);
 const app=sandbox.window.CIVICLEDGER;assert.ok(app,'App initializes with the current source snapshot');
 assert.ok(app.state.linkage,'Final linkage artifact initializes');
 assert.equal(app.state.cases.length,3,'All three analytical cases initialize');
@@ -63,6 +63,97 @@ for(const [id,choice] of [['a-b','merged'],['b-c','merged'],['a-c','separate']])
  assert.equal(Object.keys(app.state.scenario).length,1,'Only one conditional identity preview is retained');
  assert.equal(app.state.scenario[id],choice);
 }
+// Every cumulative balance must reproduce the warehouse ordering, including
+// source revision timestamps and transaction IDs on a shared date. No rounding occurs in running sums.
+{
+  const groups=new Map();
+  for(const row of app.state.data.transactions){
+    if(!groups.has(row.award_id))groups.set(row.award_id,[]);
+    groups.get(row.award_id).push(row);
+  }
+  let ordered=0,negative=0,zero=0;
+  for(const rows of groups.values()) {
+    const entries=app.signedHistory([...rows].reverse());
+    let previous=0;
+    for(const entry of entries){
+      assert.equal(entry.before,previous);
+      assert.equal(entry.after,entry.row.cumulative_in_cohort_obligation,entry.row.transaction_id);
+      assert.equal(entry.kind,entry.row.obligation<0?'negative':entry.row.obligation>0?'positive':'zero');
+      previous=entry.after;
+      ordered++;negative+=entry.kind==='negative';zero+=entry.kind==='zero';
+    }
+  }
+  assert.deepEqual([groups.size,ordered,negative,zero],[1588,4683,582,1294]);
+  console.log('Matched each retained running balance and all 582 reductions.');
+}
+
+app.state.year='all';app.state.search='31310018F0052';
+app.state.selectedAward=null;app.state.selectedRecipient=null;app.state.scenario={};
+const notes=document.querySelector('#investigation-notes');
+notes.value='Check the reduction.';
+const first=app.investigation();
+const scoped=app.dossier();
+assert.equal(first.metrics.transactions,37);
+assert.equal(first.metrics.net,53852868.10);
+assert.equal(scoped.notes,notes.value);
+assert.equal(scoped.selection.search,'31310018F0052');
+assert.deepEqual(scoped.metrics,first.metrics);
+assert.deepEqual(scoped.source_records.map(row=>row.transaction_id).sort(),first.record_ids);
+const tied=app.signedHistory(scoped.source_records);
+const reduced=tied.find(row=>row.row.modification_number==='P00050');
+assert.deepEqual([reduced.before,reduced.row.obligation,reduced.after],[35130691.72,-1335317.53,33795374.19]);
+app.state.search='p00050';
+const second=app.investigation();
+assert.equal(second.metrics.awards,2);
+assert.equal(second.metrics.transactions,73);
+app.state.search='does-not-match-any-retained-row';
+assert.equal(app.dossier().source_records.length,0);
+assert.equal(app.investigation().metrics.hhi,null);
+app.state.selectedRecipient=scoped.source_records[0].recipient_id;
+const empty=app.investigation();
+assert.equal(empty.metrics.transactions,0);
+app.openInvestigation(empty);
+assert.equal(app.investigation().selection.recipient_id,app.state.selectedRecipient);
+assert.throws(()=>app.openInvestigation({...empty,selection:{...empty.selection,recipient_id:'missing'}}));
+app.state.selectedRecipient=null;
+assert.equal(app.dossier(app.state.cases[0]).source_records.length,4683);
+assert.equal(app.dossier(app.state.cases[0]).notes,undefined);
+if(!app.state.data.meta.generation_id){
+  assert.equal(first.schema,'civicledger-snapshot-v1');
+  for(const file of ['data.json','cases.json','reports.json','linkage.json']){
+    assert.equal(first.source.projections[file],crypto.createHash('sha256').update(fs.readFileSync(path.join(dist,file))).digest('hex'));
+    const altered=structuredClone(first);
+    altered.source.projections[file]='0'.repeat(64);
+    assert.throws(()=>app.openInvestigation(altered));
+  }
+}
+for(const changed of [
+  {...first,schema:'incompatible'},
+  {...first,source:{...first.source,generation_id:'0'.repeat(32)}},
+  {...first,record_ids:first.record_ids.slice(1)},
+  {...first,metrics:{...first.metrics,net:first.metrics.net+.01}},
+]){
+  assert.throws(()=>app.openInvestigation(changed));
+  assert.equal(app.state.search,'does-not-match-any-retained-row');
+}
+app.openInvestigation(first);
+assert.deepEqual(app.investigation(),first);
+const deferred=()=>{
+  let resolve;
+  const promise=new Promise(done=>{resolve=done;});
+  return {file:{size:500,text:()=>promise},finish:()=>resolve(JSON.stringify(first))};
+};
+const pending=deferred(), task=app.importInvestigation(pending.file);
+await app.importInvestigation(new Blob([JSON.stringify(second)]));
+pending.finish();await task;
+assert.equal(app.state.search,'p00050');
+const late=deferred(), read=app.importInvestigation(late.file);
+notes.value='New work while loading.';
+late.finish();await read;
+assert.equal(notes.value,'New work while loading.');
+assert.equal(app.state.search,'p00050');
+console.log('Signed selection, scoped dossier, exact reopen and stale-import checks passed.');
+
 if(app.state.data.meta.generation_id){
  app.state.year='2023';app.state.selectedAward=null;app.state.selectedRecipient=null;app.state.search='';app.state.scenario={};
  const preview=app.state.linkage.experiments.queue[0];app.state.scenario={[preview.id]:'separate'};

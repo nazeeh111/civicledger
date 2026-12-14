@@ -13,13 +13,24 @@ The released Nuclear Regulatory Commission snapshot covers **4,683 contract acti
 
 **Keep the reduction in the sum.** Follow a real signed modification to its award, recipient and retained source record, then reopen the actual filtered investigation and independently recompute all 37 actions. [Complete worked artifact](docs/presentation/worked-example.zip) · [Source, SQL, accounting and limits](docs/presentation/README.md).
 
-[Earlier explorer overview](docs/screenshots/overview.jpg) remains separate. This new journey rebuilds only the bounded warehouse from the retained public CSV and reuses matching research evidence; it does not retrieve new data or rerun the linkage study.
+[Earlier explorer overview](docs/screenshots/overview.jpg) remains separate. The worked ZIP preserves the earlier explorer, its own reader and its pinned warehouse. Open its investigation in that bundled reader. The instructions below use the current source tree.
 
 ## Explore a conclusion, then inspect its evidence
 
 The snapshot contains 1,588 awards and 537 legal recipient identifiers. Recorded negative adjustments total **−$17,977,335.52**. The three annual net totals reconcile to USAspending's transaction-level aggregate to the cent using identical agency, award-type and action-date filters.
 
 Follow the agency to an award and its recipient. Inspect signed modifications, source links and cumulative in-window commitments. Compare industry peers, read every denominator and open the SQL behind the measures. Export a case dossier or a short decision memo. No account or API key is needed for the public explorer.
+
+### Check an adjustment in the current explorer
+
+From the repository root, serve the [static release](app/README.md) with `python3 -m http.server 8080 --bind 127.0.0.1 --directory app/dist`. Open [Money explorer](http://127.0.0.1:8080/#explorer) and leave all three years selected.
+
+1. Search for `P00050`. Two awards contain that modification number. Open **31310018F0052** to restrict the selection to one award.
+2. In **Signed action ledger**, show **Reductions**. The two rows retain their surrounding balances. On 25 May 2023 a reduction of **$1,335,317.53** took the running commitment from $35,130,691.72 to $33,795,374.19.
+3. Use **Go to notes**, write a question, then **Save investigation**. Reload the page and **Open investigation**. The browser checks the source and recomputes all **37** actions totaling **$53,852,868.10**. The reductions filter only changed the timeline display.
+4. For the signed source rows, use **Export 37 actions and notes**. That dossier includes your notes. Check for private material before sharing. A fixed case study still exports the full cohort supporting its denominator.
+
+Static saves need HTTPS or localhost and the exact same four published evidence files. Local warehouse saves require their own pinned generation. The separately hosted site may serve an earlier edition.
 
 Entity ambiguity is handled explicitly. All released transactions have UEIs, so the live data require no speculative name merges. Same-name records with different identifiers stay separate. A separate masked-identifier experiment evaluates exact matching, normalized matching, a Splink/Fellegi–Sunter baseline, calibration and review allocation. Synthetic spelling perturbations are labeled separately from observed-data results.
 

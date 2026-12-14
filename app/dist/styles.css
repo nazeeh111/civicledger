@@ -88,3 +88,138 @@
 @media print{.sidebar,.topbar,.page-intro .scope-card,.button,.table-controls,.pagination,.scenario-controls,.toast,.skip,.text-link,dialog,.page-footer{display:none!important}.workspace{margin:0;width:100%}body{background:#fff;font-size:10pt}main{padding:0;max-width:none}.page-intro{display:block}.page-intro h1{font-size:30pt}.view[hidden]{display:none!important}.panel,.case-card,.queue-card{break-inside:avoid;background:#fff}.metrics{break-inside:avoid}.grid,.two-col{display:block}.panel{margin-bottom:15px}.callout{background:#eee}.page-intro .eyebrow{color:#333}a{text-decoration:none}h1,h2,h3{color:#111}.page-footer{display:flex!important}}
 .decision-summary{margin:20px 0 16px}.decision-summary>p:not(.footnote){font-size:11px;font-weight:500;margin:10px 0 0}.decision-comparison{display:grid;grid-template-columns:1fr 1fr;gap:20px;border-top:1px solid var(--line);padding-top:16px}.decision-ranking{padding:0;list-style:none;counter-reset:decision;margin:11px 0 15px}.decision-ranking li{counter-increment:decision;display:flex;align-items:baseline;gap:8px;font-size:10px;border-bottom:1px solid #e9eae1;padding:9px 0}.decision-ranking li:before{content:counter(decision,decimal-leading-zero);font:8px var(--mono);color:var(--muted)}.decision-ranking li span{flex:1;overflow-wrap:anywhere}.decision-ranking li strong{font:9px var(--mono);white-space:nowrap}@media(max-width:760px){.decision-comparison{grid-template-columns:1fr}.decision-ranking li{font-size:9px}}
 @media(max-width:1000px){.case-card .text-link{grid-column:2;justify-self:start;width:auto;max-width:100%;white-space:normal}.case-card>.eyebrow,.case-card>h2,.case-card>p,.case-card>.case-stat,.case-card>.case-stat-label{grid-column:2}.case-card .case-number{grid-row:1/9}}
+
+/* Signed balances and the evidence carried by a saved selection. */
+:root { --muted:#52645a; --amber:#895519; --red:#813f2f; }
+.record-mode {
+  color:var(--green);
+  font:12px/1.6 var(--mono);
+  margin:0 0 12px;
+  overflow-wrap:anywhere;
+}
+#investigation-notes {
+  min-height:110px;
+  padding:12px;
+  border:1px solid #75847a;
+  border-radius:4px;
+  font:14px/1.6 var(--sans);
+  color:var(--ink);
+  background:var(--white);
+}
+.balance { min-width:0; }
+.balance h3 { font:400 28px/1.25 var(--serif); margin:0 0 14px; }
+.balance dl {
+  margin:0 0 20px;
+  padding:10px 16px;
+  background:var(--paper);
+  border-radius:4px;
+}
+.balance dl > div {
+  display:flex;
+  flex-wrap:wrap;
+  align-items:baseline;
+  justify-content:space-between;
+  gap:5px 10px;
+  padding:10px 0;
+  border-bottom:1px solid var(--line);
+}
+.balance dl > div:last-child { border:0; font-weight:600; }
+.balance dt { font-size:13px; }
+.balance dd { margin:0; font:500 14px var(--mono); }
+.balance label { display:block; font-weight:600; margin-bottom:8px; font-size:13px; }
+.balance select { min-height:44px; padding:10px; width:100%; border:1px solid #66766c; background:var(--white); color:var(--green); }
+.balance > p, .balance .timeline li p, .footnote { font-size:12px; line-height:1.6; }
+.balance > p { color:var(--muted); margin:10px 0; }
+#action-count { color:var(--green); font-weight:600; margin-bottom:16px; }
+.balance .timeline-top { flex-wrap:wrap; }
+.balance .timeline-date, .balance .timeline-id { font-size:11px; }
+.balance .timeline-amount { font-size:14px; }
+.balance .timeline li .running-total { color:var(--ink); font:12px/1.6 var(--mono); }
+.balance .timeline .deobligation .timeline-amount { color:var(--red); }
+[data-selection-dossier] { margin-top:14px; }
+.button.secondary { border-color:#809289; }
+.top-actions { gap:12px; }
+.topbar .button, .pagination .button { min-height:40px; }
+.detail-heading h2 { overflow-wrap:anywhere; }
+.topbar { height:auto; min-height:77px; padding-block:12px; }
+main .table-wrap { max-width:100%; }
+#view-explorer .table-wrap { margin-inline:0; }
+#view-explorer .panel-footer { flex-wrap:wrap; font-size:12px; }
+#view-explorer .panel { min-width:0; }
+.toast { font-size:13px; width:max-content; overflow-wrap:anywhere; }
+@media(max-width:1000px) {
+  .topbar { flex-wrap:wrap; min-height:68px; }
+  .grid.equal > * { min-width:0; }
+}
+@media(max-width:760px) {
+  .topbar { gap:10px; padding-inline:16px; }
+  .top-actions { display:grid; grid-template-columns:1fr 1fr; gap:10px; width:100%; }
+  .top-actions .button { min-height:44px; font-size:12px; padding:8px; }
+  .balance dl { padding-inline:12px; }
+  #investigation-notes, .balance select { font-size:16px; }
+  .balance select { min-width:0; }
+  #view-explorer .panel-footer { gap:8px; }
+  .pagination { flex-wrap:wrap; }
+}
+@media(prefers-reduced-motion:reduce) {
+  html { scroll-behavior:auto; }
+  *, *::before, *::after { transition:none!important; animation:none!important; }
+}
+/* Keep the selected evidence legible when an award opens above the ledger. */
+#view-explorer .scope-summary { margin-bottom:18px; }
+.scope-summary > p { font-size:13px; color:var(--muted); }
+.scope-summary dl { display:flex; flex-wrap:wrap; gap:14px 30px; }
+.scope-summary dt { font-size:12px; color:var(--muted); }
+.scope-summary dd { margin:5px 0 0; font:500 15px var(--mono); }
+.scope-summary dl > div:first-child dd { color:var(--green); font-weight:600; }
+#view-explorer .text-link { min-height:36px; font-size:12px; text-decoration:underline; text-underline-offset:3px; }
+#view-explorer .search { font-size:12px; color:var(--ink); }
+#view-explorer .search:before { content:none; }
+#view-explorer .search input {
+  display:block;
+  font-size:14px;
+  padding:10px;
+  margin-top:8px;
+  min-height:44px;
+  border-color:#69786c;
+  background:var(--white);
+}
+#view-explorer .search input::placeholder { color:var(--muted); }
+#view-explorer .table-controls { align-items:end; }
+#view-explorer .result-count { margin-block:11px; font-size:12px; }
+#view-explorer .table-wrap table { min-width:540px; }
+#view-explorer th { font-size:10px; }
+#view-explorer td, .detail-stats span { font-size:12px; }
+#view-explorer td .muted { font:11px/1.5 var(--sans); margin-top:4px; }
+#view-explorer td button { min-width:28px; min-height:36px; font-size:13px; text-decoration:underline; text-underline-offset:3px; }
+#view-explorer .detail-heading p { overflow-wrap:anywhere; font-size:13px; }
+#view-explorer .competition-layout { flex-wrap:wrap; }
+#view-explorer .split-legend { min-width:145px; }
+#view-explorer .prose p { font-size:13px; line-height:1.65; }
+.ledger-jumps { display:flex; justify-content:space-between; gap:6px; flex-wrap:wrap; margin-bottom:12px; }
+.page-footer a { display:inline-flex; align-items:center; min-height:32px; font-size:12px; }
+.page-footer { font-size:11px; overflow-wrap:anywhere; }
+#fiscal-year { min-height:40px; border-color:#69786c; }
+textarea:focus-visible, .table-wrap:focus-visible, #award-heading:focus {
+  outline:3px solid var(--amber);
+  outline-offset:4px;
+}
+.sidebar { overflow-y:auto; }
+.sidebar :focus-visible { outline-color:#f5c96f; }
+#award-heading, #investigation-notes, [data-award] { scroll-margin:32px; }
+@media(max-width:1000px) {
+  #view-explorer .grid.equal { grid-template-columns:1fr; }
+}
+@media(max-width:760px) {
+  #view-explorer .search input { font-size:16px; }
+  .topbar .button { overflow-wrap:anywhere; }
+  .page-footer { gap:10px; }
+  .sidebar { overflow-y:visible; }
+}
+@media(max-width:390px) {
+  main { padding-inline:16px; }
+  .scope-summary dl { gap:12px 20px; }
+  .balance h3 { font-size:24px; }
+  .balance .timeline li { padding-left:15px; }
+  .balance dl { padding:5px 10px; }
+}

@@ -26,7 +26,28 @@ WHERE award_id = 'CONT_AWD_31310018C0001_3100_-NONE-_-NONE-'
 ORDER BY action_date, source_last_modified, transaction_id;
 ```
 
-The running sum uses an explicit `ROWS` frame. It is not lifetime award spending. A negative action is displayed, not removed.
+The running sum uses an explicit `ROWS` frame over this FY2022–FY2024 window. On the same action date, the source revision timestamp and transaction ID supply a deterministic tie break. The actual within-day action sequence is unknown. The [USAspending transaction fields](https://github.com/fedspendingtransparency/usaspending-api/blob/master/usaspending_api/api_contracts/contracts/v2/transactions.md) distinguish action dates, modifications and obligations. The [federal spending guide](https://www.usaspending.gov/federal-spending-guide) explains the distinction between obligations and outlays.
+
+To reproduce the two reductions in the explorer, compute the signed window first. Filter the preceding input by fiscal year only if comparing a smaller window.
+
+```sql
+WITH balances AS (
+  SELECT transaction_id, action_date, source_last_modified, modification_number,
+         obligation, SUM(obligation) OVER (
+           ORDER BY action_date, source_last_modified, transaction_id
+           ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+         ) AS balance
+  FROM fact_transactions
+  WHERE award_id = 'CONT_AWD_31310018F0052_3100_NRCHQ1017A0008_3100'
+)
+SELECT action_date, modification_number, balance - obligation AS prior_balance,
+       obligation, balance
+FROM balances
+WHERE obligation < 0
+ORDER BY action_date, source_last_modified, transaction_id;
+```
+
+Filtering before the window would erase the positive commitments that P00049 and P00050 reduced. The explorer filters the visible timeline only.
 
 ## Keep dimensions and award facts at their proper grains
 

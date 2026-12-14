@@ -11,9 +11,12 @@ const nodes=new Map();
 const element=()=>({innerHTML:'',textContent:'',hidden:false,value:'',dataset:{},classList:{toggle(){}},addEventListener(){},setAttribute(){},removeAttribute(){},focus(){}});
 const listeners={};
 const document={querySelector:s=>{if(!nodes.has(s))nodes.set(s,element());return nodes.get(s);},querySelectorAll:()=>[],addEventListener(type,fn){listeners[type]=fn;}};
-const sandbox={document,location:{href:'http://localhost/',hash:''},history:{replaceState(){}},window:{addEventListener(){}},console,URL,Intl,Blob,structuredClone,setTimeout,clearTimeout,fetch:async name=>{const file=path.join(dist,name);return {ok:fs.existsSync(file),status:fs.existsSync(file)?200:404,json:async()=>JSON.parse(fs.readFileSync(file,'utf8'))};}};
-vm.createContext(sandbox);vm.runInContext(fs.readFileSync(path.join(dist,'app.js'),'utf8'),sandbox);
-await new Promise(resolve=>setTimeout(resolve,50));
+const sandbox={document,location:{href:'http://localhost/',hash:''},history:{replaceState(){}},
+  window:{addEventListener(){}},console,URL,Intl,Blob,TextDecoder,crypto:crypto.webcrypto,
+  structuredClone,setTimeout,clearTimeout,
+  fetch:async name=>new Response(fs.readFileSync(path.join(dist,name)))};
+vm.createContext(sandbox);
+await vm.runInContext(fs.readFileSync(path.join(dist,'app.js'),'utf8'),sandbox);
 const app=sandbox.window.CIVICLEDGER;assert.ok(app,'App initializes with the current source snapshot');
 assert.ok(app.state.linkage,'Final linkage artifact initializes');
 assert.equal(app.state.cases.length,3,'All three analytical cases initialize');

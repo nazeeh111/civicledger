@@ -46,10 +46,17 @@
   function selectedTx(year=state.year) {
     return state.data.transactions.filter(r=>year==='all'||String(r.fiscal_year)===year);
   }
+  function revisionTime(value) {
+    // The warehouse exports microseconds. Let Date handle offsets, but
+    // compare the fraction separately so distinct instants stay distinct.
+    const fraction=value?.match(/\.(\d+)/);
+    const whole=Date.parse(fraction?value.replace(fraction[0],''):value);
+    return {whole, micros:fraction?Number(fraction[1].padEnd(6,'0').slice(0,6)):0};
+  }
   function ordered(a,b) {
     if(a.action_date!==b.action_date)return a.action_date<b.action_date?-1:1;
-    // Match award_timeline, including TIMESTAMPTZ ordering across offsets.
-    const revision=Date.parse(a.source_last_modified)-Date.parse(b.source_last_modified);
+    const left=revisionTime(a.source_last_modified),right=revisionTime(b.source_last_modified);
+    const revision=left.whole-right.whole||left.micros-right.micros;
     if(revision)return revision;
     return a.transaction_id===b.transaction_id?0:a.transaction_id<b.transaction_id?-1:1;
   }
@@ -147,13 +154,17 @@
     const needle=search.toLowerCase(),index=awardIndex(year).searchable;
     return candidates.filter(a=>index.get(a.award_id).includes(needle));
   }
-  function renderExplorer() {
+  function renderExplorer(returnTo=null) {
     const awards=selectedAwards();
     if (state.selectedAward&&!awards.some(a=>a.award_id===state.selectedAward)) state.selectedAward=null;
     let detail='';
     if(state.selectedAward) detail=awardDetail(state.selectedAward);
     else if(state.selectedRecipient) detail=recipientDetail(state.selectedRecipient);
     const filtered=filteredAwards();
+    if(returnTo) {
+      const index=filtered.findIndex(a=>a.award_id===returnTo);
+      if(index>=0)state.page=1+Math.floor(index/state.pageSize);
+    }
     const selected=stats(investigationRows(currentSelection(),filtered));
     const pages=Math.max(1,Math.ceil(filtered.length/state.pageSize));state.page=Math.min(state.page,pages);
     const shown=filtered.slice((state.page-1)*state.pageSize,state.page*state.pageSize);
@@ -417,9 +428,7 @@
     Object.assign(state,{year:q.fiscal_year,search:q.search,selectedAward:q.award_id,selectedRecipient:q.recipient_id,scenario:{...saved.scenario},page:1});
     $('#fiscal-year').value=q.fiscal_year;
     $('#investigation-notes').value=saved.notes;
-    renderExplorer();
-    renderOverview();
-    renderUncertainty();
+    render();
     switchTab('explorer');
   }
   function dossier(c=null) {
@@ -440,8 +449,12 @@
   }
   function render() {renderOverview();renderExplorer();renderUncertainty();renderCases();renderMethods();switchTab(state.tab,false);}
   function navigateExplorer(award=null,recipient=null) {
-    state.selectedAward=award;state.selectedRecipient=recipient;state.page=1;
-    if(!award||state.tab!=='explorer'||!filteredAwards().some(a=>a.award_id===award))state.search='';
+    state.selectedAward=award;
+    state.selectedRecipient=recipient;
+    if(!award||state.tab!=='explorer'||!filteredAwards().some(a=>a.award_id===award)){
+      state.search='';
+      state.page=1;
+    }
     renderExplorer();switchTab('explorer');
     if(award)$('#award-heading')?.focus();
     else $('#award-search')?.focus();
@@ -458,7 +471,7 @@
     else if(b.dataset.recipient){navigateExplorer(null,b.dataset.recipient);}
     else if(b.hasAttribute('data-clear-award')){
       const previous=state.selectedAward;
-      state.selectedAward=null;renderExplorer();
+      state.selectedAward=null;renderExplorer(previous);
       ($$('#view-explorer [data-award]').find(button=>button.dataset.award===previous)||$('#award-search'))?.focus();
     }
     else if(b.hasAttribute('data-focus-notes'))$('#investigation-notes').focus();

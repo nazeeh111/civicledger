@@ -10,7 +10,7 @@ const fixture=require('./selection-fixture.cjs');
 async function exercise(browser,width,pinned) {
   const page=await browser.newPage({viewport:{width,height:850},reducedMotion:'reduce'});
   const id=name=>page.locator('#'+name);
-  const data=fixture(pinned);
+  const data=fixture(pinned,true);
   const errors=[];
   page.on('pageerror',()=>errors.push('Unhandled exception'));
   await page.route('**/*',route=>{
@@ -31,6 +31,29 @@ async function exercise(browser,width,pinned) {
   }
   try {
     await page.goto('https://example.test/index.html#explorer');
+    await id('award-search').fill('example-group');
+    await page.locator('[aria-label="Next page"]').press('Enter');
+    const result=page.locator('#view-explorer [data-award]:focus');
+    const origin=await result.getAttribute('data-award');
+    await result.press('Enter');
+    await page.locator('#award-heading:focus').waitFor();
+    await page.locator('[data-clear-award]').first().press('Enter');
+    assert.equal(await result.getAttribute('data-award'),origin);
+    assert.equal(await id('award-search').inputValue(),'example-group');
+    assert.match(await page.locator('.pagination span').textContent(),/Page 2 of 2/);
+    await id('award-search').fill('');
+    const year=data['data.json'].transactions[0].fiscal_year;
+    await id('fiscal-year').selectOption(String(year));
+    const first=await download('#export-dossier');
+    const peers=()=>id('view-cases').textContent();
+    const initial=await peers();
+    assert.match(initial,/AAA/);
+    await id('fiscal-year').selectOption(String(year+1));
+    assert.match(await peers(),/BBB/);
+    await upload(first);
+    await page.waitForFunction(expected=>document.querySelector('#fiscal-year').value===expected,String(year));
+    assert.equal(await peers(),initial);
+    await id('fiscal-year').selectOption('all');
     await id('award-search').fill('fixture-primary');
     await page.locator('#view-explorer [data-award]').press('Enter');
     await page.locator('#award-heading:focus').waitFor();
